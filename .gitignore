@@ -1,0 +1,12 @@
+# Private: contains the Wi-Fi password
+wifi_settings.h
+
+# Personal or built files
+address.txt
+*.exe
+build/
+
+# System files
+desktop.ini
+Thumbs.db
+.DS_Store

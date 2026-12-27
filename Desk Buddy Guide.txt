@@ -1,0 +1,39 @@
+DESK BUDDY GUIDE
+================
+
+CONTROL IT
+  PC:     double-click "Desk Buddy.exe"
+  Phone:  open http://192.168.0.225 or http://deskbuddy.local
+  Your PC or phone must be on the same Wi-Fi as Desk Buddy.
+  If the number changes, Desk Buddy shows the new one when it connects.
+  Save it in a file called address.txt next to the app if the app can't find it.
+
+WIRING (unplug the USB before changing anything)
+  Part    Pin    Breadboard   ESP32 pin   Wire
+  Screen  VCC    j27 - j19    3V3         red
+  Screen  GND    j28 - a19    GND         black
+  Screen  SCL    j29 - a17    GPIO 22     yellow
+  Screen  SDA    j30 - a14    GPIO 21     orange
+  PIR     VCC    j1           5V          brown
+  PIR     OUT    a12          GPIO 19     yellow
+  PIR     GND    a13          GND         green
+  DHT11   VCC    row 27       3V3         white
+  DHT11   GND    row 28       GND         purple
+  DHT11   DATA   a11          GPIO 18     grey
+  Brown must be in row 1, never row 2: 5V on the wrong pin can damage the ESP32.
+
+CHANGE THE CODE
+  Open desk_buddy\desk_buddy.ino in Arduino IDE.
+  Board: "ESP32 Dev Module". Port: the CP210x one (it was COM5).
+  Settings such as sleep time and hot/cold limits are near the top.
+  Wi-Fi details are in desk_buddy\wifi_settings.h.
+
+KEEP PRIVATE
+  wifi_settings.h contains your Wi-Fi password.
+  Remove it before sharing this folder with anyone.
+
+IF SOMETHING GOES WRONG
+  Black screen:      push in the red, black, yellow and orange screen wires.
+  Won't wake:        check the PIR's brown, yellow and green wires.
+  No temperature:    check the DHT11's white, purple and grey wires.
+  Keeps restarting:  push in the USB-C plug, or try another USB port or charger.
