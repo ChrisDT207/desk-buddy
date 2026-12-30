@@ -8,7 +8,8 @@ A little ESP32 robot face that lives on your desk. It blinks, looks around, fall
 
 - Animated eyes that blink, look around and smile
 - Falls asleep after 5 minutes without movement and wakes when it notices you
-- Sweats at 28°C or hotter and shivers at 17°C or colder
+- Smiles, grins, frowns or snores to match its mood
+- Sweats at 36°C or hotter and shivers at 17°C or colder
 - Shows the time, temperature and humidity every 30 seconds
 - Looks sleepy between 22:00 and 06:00
 - Has a web page for changing its mood and sending it messages

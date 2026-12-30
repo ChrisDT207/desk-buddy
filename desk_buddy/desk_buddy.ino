@@ -24,7 +24,7 @@ const int DHT_PIN = 18;
 const unsigned long SLEEP_AFTER_SECONDS = 300;
 
 // Sweats at or above HOT_AT, shivers at or below COLD_AT (in Celsius)
-const float HOT_AT = 28;
+const float HOT_AT = 36;
 const float COLD_AT = 17;
 
 // South African time (UTC+2). At night it looks sleepy and dozes off sooner.
@@ -34,9 +34,11 @@ const int NIGHT_ENDS = 6;
 const unsigned long NIGHT_SLEEP_AFTER_SECONDS = 60;
 
 // Change these to give your buddy a different look
-const int EYE_SIZE = 38;
+const int EYE_SIZE = 34;
 const int EYE_GAP = 14;
 const int EYE_ROUNDNESS = 10;
+const int EYE_HEIGHT_ON_SCREEN = 22;  // middle of the eyes, leaves room for the mouth
+const int MOUTH_BELOW_EYES = 24;
 
 const int W = 128, H = 64;
 uint8_t frame[W * H / 8];
@@ -323,7 +325,7 @@ void fallAsleep() {
   asleep = true;
   setBrightness(0x01);
   targetX = 0;
-  targetY = 10;
+  targetY = 12;
   Serial.println("Zzz...");
 }
 
@@ -367,6 +369,22 @@ void drawEye(int cx, int cy, int height, bool happy) {
   if (happy) clearCircle(cx, cy + EYE_SIZE / 2 + 4, EYE_SIZE / 2 + 5);
 }
 
+// Thick curved line: a positive depth smiles, a negative one frowns
+void drawCurve(int cx, int cy, int halfWidth, int depth) {
+  for (int x = -halfWidth; x <= halfWidth; x++) {
+    int y = depth / 2 - depth * x * x / (halfWidth * halfWidth);
+    fillRoundRect(cx + x - 1, cy + y - 1, 3, 3, 1);
+  }
+}
+
+// Open, laughing mouth: flat on top and round below
+void drawGrin(int cx, int cy) {
+  const int r = 13;
+  for (int y = 0; y <= r; y++)
+    for (int x = -r; x <= r; x++)
+      if (x * x + y * y <= r * r) setPixel(cx + x, cy - 5 + y, true);
+}
+
 void updateEyes() {
   unsigned long now = millis();
   updateSleep(now);
@@ -374,7 +392,7 @@ void updateEyes() {
   if (!asleep && now >= nextLook) {
     bool lookAhead = random(3) == 0;
     targetX = lookAhead ? 0 : random(-16, 17);
-    targetY = lookAhead ? 0 : random(-9, 10);
+    targetY = lookAhead ? 0 : random(-5, 6);
     nextLook = now + random(900, 3500);
   }
   lookX += (targetX - lookX) * 0.3;
@@ -434,7 +452,7 @@ void updateEyes() {
 
   int height = max(4, (int)(EYE_SIZE * open * eyelids));
   int cx = W / 2 + (int)lookX;
-  int cy = H / 2 + (int)lookY;
+  int cy = EYE_HEIGHT_ON_SCREEN + (int)lookY;
   if (hot) cx = min(cx, W / 2 + 6);           // leave room for the sweat
   if (cold) cx += (now / 50) % 2 ? 2 : -2;  // shiver
   int offset = (EYE_SIZE + EYE_GAP) / 2;
@@ -451,6 +469,14 @@ void updateEyes() {
       lowerEyelid(cx + offset, cy, height, false, grumpy);
     }
   }
+
+  int mouthY = cy + MOUTH_BELOW_EYES;
+  if (asleep) fillRoundRect(cx - 3, mouthY - 3, 7, 7, 3);  // little snoring mouth
+  else if (mood == GRUMPY) drawCurve(cx, mouthY, 12, -7);
+  else if (happy) drawGrin(cx, mouthY);
+  else if (sleepy) drawCurve(cx, mouthY, 7, 2);
+  else drawCurve(cx, mouthY, 14, 8);
+
   if (hot) drawDrop(121, 8 + (now / 40) % 60);
   if (asleep && eyelids == 0.0f) {
     int count = (now / 700) % 4;
