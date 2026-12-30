@@ -34,11 +34,11 @@ const int NIGHT_ENDS = 6;
 const unsigned long NIGHT_SLEEP_AFTER_SECONDS = 60;
 
 // Change these to give your buddy a different look
-const int EYE_SIZE = 34;
-const int EYE_GAP = 14;
-const int EYE_ROUNDNESS = 10;
-const int EYE_HEIGHT_ON_SCREEN = 22;  // middle of the eyes, leaves room for the mouth
-const int MOUTH_BELOW_EYES = 24;
+const int EYE_SIZE = 26;
+const int EYE_GAP = 22;
+const int EYE_ROUNDNESS = 8;
+const int EYE_HEIGHT_ON_SCREEN = 18;  // middle of the eyes, leaves room for the mouth
+const int MOUTH_BELOW_EYES = 30;
 
 const int W = 128, H = 64;
 uint8_t frame[W * H / 8];
@@ -325,7 +325,7 @@ void fallAsleep() {
   asleep = true;
   setBrightness(0x01);
   targetX = 0;
-  targetY = 12;
+  targetY = 11;
   Serial.println("Zzz...");
 }
 
@@ -373,7 +373,7 @@ void drawEye(int cx, int cy, int height, bool happy) {
 void drawCurve(int cx, int cy, int halfWidth, int depth) {
   for (int x = -halfWidth; x <= halfWidth; x++) {
     int y = depth / 2 - depth * x * x / (halfWidth * halfWidth);
-    fillRoundRect(cx + x - 1, cy + y - 1, 3, 3, 1);
+    fillRoundRect(cx + x - 2, cy + y - 2, 5, 5, 2);
   }
 }
 
@@ -474,15 +474,15 @@ void updateEyes() {
   if (asleep) fillRoundRect(cx - 3, mouthY - 3, 7, 7, 3);  // little snoring mouth
   else if (mood == GRUMPY) drawCurve(cx, mouthY, 12, -7);
   else if (happy) drawGrin(cx, mouthY);
-  else if (sleepy) drawCurve(cx, mouthY, 7, 2);
+  else if (sleepy) drawCurve(cx, mouthY, 8, 3);
   else drawCurve(cx, mouthY, 14, 8);
 
   if (hot) drawDrop(121, 8 + (now / 40) % 60);
   if (asleep && eyelids == 0.0f) {
     int count = (now / 700) % 4;
-    if (count > 0) drawZ(84, 24, 6);
-    if (count > 1) drawZ(95, 13, 8);
-    if (count > 2) drawZ(108, 1, 10);
+    if (count > 0) drawZ(84, 19, 6);
+    if (count > 1) drawZ(95, 9, 8);
+    if (count > 2) drawZ(108, 0, 10);
   }
   showFrame();
 }
