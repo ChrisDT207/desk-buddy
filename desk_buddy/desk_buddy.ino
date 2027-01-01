@@ -1,15 +1,17 @@
-// Desk Buddy - step 4: eyes, sleep, temperature, clock and phone control
+// Desk Buddy - face, sleep, temperature, clock, phone control and sounds
 // Needs no extra libraries. Board: "ESP32 Dev Module"
 //
 // OLED VCC -> 3V3    OLED SCL -> GPIO 22
 // OLED GND -> GND    OLED SDA -> GPIO 21
 // PIR VCC -> 5V      PIR OUT -> GPIO 19      PIR GND -> GND
 // DHT11 VCC -> 3V3   DHT11 DATA -> GPIO 18   DHT11 GND -> GND
+// Buzzer + -> 220 ohm resistor -> GPIO 25    Buzzer - -> GND  (passive buzzer)
 
 #include <Wire.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
+#include <Preferences.h>
 #include <time.h>
 #include "font.h"
 #include "web_page.h"
@@ -19,6 +21,7 @@ const int SDA_PIN = 21;
 const int SCL_PIN = 22;
 const int PIR_PIN = 19;
 const int DHT_PIN = 18;
+const int BUZZER_PIN = 25;
 
 // Falls asleep after this long without movement (in seconds)
 const unsigned long SLEEP_AFTER_SECONDS = 300;
@@ -188,6 +191,33 @@ void drawClock(int hour, int minute) {
   drawSegments(101, 10, 22, 44, SEGMENTS[minute % 10]);
 }
 
+// ---------- Sounds ----------
+
+// Each tune is a list of notes: {pitch in Hz, length in milliseconds}.
+// A pitch of 0 is a short silence. Change these to give your buddy a new voice.
+struct Note { uint16_t pitch, length; };
+const Note HELLO_SOUND[] = { {1319, 70}, {0, 30}, {1760, 70}, {0, 30}, {2349, 130} };
+const Note HAPPY_SOUND[] = { {1047, 90}, {1319, 90}, {1568, 90}, {2093, 160}, {0, 40}, {1568, 90}, {2093, 240} };
+const Note GRUMPY_SOUND[] = { {220, 130}, {0, 40}, {196, 130}, {0, 40}, {165, 320} };
+const Note MESSAGE_SOUND[] = { {1760, 60}, {0, 50}, {2217, 90} };
+
+Preferences settings;  // remembered when the power is off
+bool muted = false;
+
+// Notes play in the background, so the eyes keep moving
+template <size_t COUNT> void play(const Note (&tune)[COUNT]) {
+  if (muted || isNight()) return;
+  noTone(BUZZER_PIN);  // stop the previous tune
+  for (const Note &note : tune) tone(BUZZER_PIN, note.pitch, note.length);
+}
+
+void setMuted(bool on) {
+  muted = on;
+  settings.putBool("muted", on);
+  if (on) noTone(BUZZER_PIN);
+  else play(MESSAGE_SOUND);
+}
+
 // ---------- Messages ----------
 
 String message = "";
@@ -338,7 +368,10 @@ void updateSleep(unsigned long now) {
   if (motion) lastMotionTime = now;
 
   unsigned long sleepAfter = isNight() ? NIGHT_SLEEP_AFTER_SECONDS : SLEEP_AFTER_SECONDS;
-  if (asleep && motion && now >= napUntil) wakeUp(now);
+  if (asleep && motion && now >= napUntil) {
+    wakeUp(now);
+    play(HELLO_SOUND);
+  }
   else if (!asleep && now - lastMotionTime > sleepAfter * 1000) fallAsleep();
   if (asleep) eyelids = max(0.0f, eyelids - 0.03f);
   else eyelids = min(1.0f, eyelids + 0.12f);
@@ -498,9 +531,9 @@ void handleStatus() {
   if (getClock(hour, minute)) snprintf(clock, sizeof(clock), "%02d:%02d", hour, minute);
   if (haveReading) snprintf(weather, sizeof(weather), "\"temp\":%.1f,\"humidity\":%d", temperature, humidity);
   else snprintf(weather, sizeof(weather), "\"temp\":null,\"humidity\":null");
-  char reply[128];
-  snprintf(reply, sizeof(reply), "{\"time\":\"%s\",\"asleep\":%s,\"mood\":%d,%s}",
-           clock, asleep ? "true" : "false", mood, weather);
+  char reply[160];
+  snprintf(reply, sizeof(reply), "{\"time\":\"%s\",\"asleep\":%s,\"mood\":%d,\"muted\":%s,%s}",
+           clock, asleep ? "true" : "false", mood, muted ? "true" : "false", weather);
   server.send(200, "application/json", reply);
 }
 
@@ -521,6 +554,8 @@ void handleMood() {
     mood = choice;
     napUntil = 0;
     wakeUp(now);
+    if (mood == HAPPY) play(HAPPY_SOUND);
+    if (mood == GRUMPY) play(GRUMPY_SOUND);
   }
   server.send(200, "text/plain", "OK");
 }
@@ -534,6 +569,17 @@ void handleMessage() {
   napUntil = 0;
   wakeUp(millis());
   showMessage(text);
+  play(MESSAGE_SOUND);
+  server.send(200, "text/plain", "OK");
+}
+
+void handleMute() {
+  String value = server.arg("on");
+  if (value != "0" && value != "1") {
+    server.send(400, "text/plain", "Use on=1 or on=0");
+    return;
+  }
+  setMuted(value == "1");
   server.send(200, "text/plain", "OK");
 }
 
@@ -551,6 +597,7 @@ void startWifi() {
   server.on("/status", HTTP_GET, handleStatus);
   server.on("/mood", HTTP_POST, handleMood);
   server.on("/message", HTTP_POST, handleMessage);
+  server.on("/mute", HTTP_POST, handleMute);
 }
 
 // Runs in the background, so the eyes keep moving without Wi-Fi
@@ -587,6 +634,8 @@ void setup() {
   Serial.begin(115200);
   pinMode(PIR_PIN, INPUT_PULLDOWN);
   randomSeed(esp_random());
+  settings.begin("deskbuddy");
+  muted = settings.getBool("muted", false);
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(400000);
   delay(200);

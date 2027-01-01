@@ -20,6 +20,12 @@ WIRING (unplug the USB before changing anything)
   DHT11   VCC    row 27       3V3         white
   DHT11   GND    row 28       GND         purple
   DHT11   DATA   a11          GPIO 18     grey
+  Buzzer  +      f41          (through the resistor)
+  Resistor       i41 - i46    220 ohm
+  Buzzer  signal j46 - j11    GPIO 25     blue
+  Buzzer  -      f38, then j38 to the right blue rail     yellow
+  Ground rail    j6 - right blue rail     GND         brown
+  There are two brown wires: row 1 is 5V, row 6 is ground. Don't swap them.
   Brown must be in row 1, never row 2: 5V on the wrong pin can damage the ESP32.
 
 CHANGE THE CODE
@@ -36,4 +42,5 @@ IF SOMETHING GOES WRONG
   Black screen:      push in the red, black, yellow and orange screen wires.
   Won't wake:        check the PIR's brown, yellow and green wires.
   No temperature:    check the DHT11's white, purple and grey wires.
+  No sound:          check it isn't muted or between 22:00 and 06:00, then the buzzer wires.
   Keeps restarting:  push in the USB-C plug, or try another USB port or charger.

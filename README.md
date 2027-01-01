@@ -12,7 +12,8 @@ A little ESP32 robot face that lives on your desk. It blinks, looks around, fall
 - Sweats at 36°C or hotter and shivers at 17°C or colder
 - Shows the time, temperature and humidity every 30 seconds
 - Looks sleepy between 22:00 and 06:00
-- Has a web page for changing its mood and sending it messages
+- Chirps, plays little tunes and grumbles (quiet at night, and you can mute it)
+- Has a web page for changing its mood, sending it messages and muting it
 
 ## Parts
 
@@ -20,7 +21,8 @@ A little ESP32 robot face that lives on your desk. It blinks, looks around, fall
 - 0.96" 128x64 I2C OLED (SSD1306)
 - HC-SR501 PIR motion sensor
 - DHT11 temperature and humidity module (the 3-pin version)
-- Breadboard and 10 jumper wires
+- Passive buzzer and a 220 ohm resistor
+- Breadboard and 13 jumper wires
 
 ## Wiring
 
@@ -38,6 +40,8 @@ Unplug the USB before changing any wires. Pin positions vary between boards, so 
 | DHT11 | VCC | 3V3 |
 | DHT11 | DATA | GPIO 18 |
 | DHT11 | GND | GND |
+| Buzzer | + | GPIO 25, through the 220 ohm resistor |
+| Buzzer | - | GND |
 
 ## Upload the code
 
