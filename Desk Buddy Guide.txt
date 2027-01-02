@@ -8,6 +8,12 @@ CONTROL IT
   If the number changes, Desk Buddy shows the new one when it connects.
   Save it in a file called address.txt next to the app if the app can't find it.
 
+BUTTONS
+  Blue (head pat)   tap: pat    hold: time and temperature    alarm: snooze
+  Red (timer)       tap: start or pause    hold: cancel    alarm: stop
+  Timer lengths and the alarm are on the phone page.
+  The alarm needs Wi-Fi to know the time. It rings even when muted.
+
 WIRING (unplug the USB before changing anything)
   Part    Pin    Breadboard   ESP32 pin   Wire
   Screen  VCC    j27 - j19    3V3         red
@@ -25,6 +31,12 @@ WIRING (unplug the USB before changing anything)
   Buzzer  signal j46 - j11    GPIO 25     blue
   Buzzer  -      f38, then j38 to the right blue rail     yellow
   Ground rail    j6 - right blue rail     GND         brown
+  Blue button    rows 50 and 52, across the gap
+  Blue   signal  j50 - j10    GPIO 26     white (long)
+  Blue   ground  j52 - right blue rail    220 ohm resistor
+  Red button     rows 57 and 59, across the gap
+  Red    signal  j57 - j9     GPIO 27     purple (long)
+  Red    ground  j59 - right blue rail    220 ohm resistor
   There are two brown wires: row 1 is 5V, row 6 is ground. Don't swap them.
   Brown must be in row 1, never row 2: 5V on the wrong pin can damage the ESP32.
 

@@ -13,7 +13,9 @@ A little ESP32 robot face that lives on your desk. It blinks, looks around, fall
 - Shows the time, temperature and humidity every 30 seconds
 - Looks sleepy between 22:00 and 06:00
 - Chirps, plays little tunes and grumbles (quiet at night, and you can mute it)
-- Has a web page for changing its mood, sending it messages and muting it
+- Grins when you pat its head (the blue button)
+- Runs a focus timer with breaks, and an alarm with snooze
+- Has a web page for its mood, messages, sounds, timer and alarm
 
 ## Parts
 
@@ -22,7 +24,8 @@ A little ESP32 robot face that lives on your desk. It blinks, looks around, fall
 - HC-SR501 PIR motion sensor
 - DHT11 temperature and humidity module (the 3-pin version)
 - Passive buzzer and a 220 ohm resistor
-- Breadboard and 13 jumper wires
+- 2 push buttons, and 2 more 220 ohm resistors to link them to ground
+- Breadboard and 15 jumper wires
 
 ## Wiring
 
@@ -42,6 +45,10 @@ Unplug the USB before changing any wires. Pin positions vary between boards, so 
 | DHT11 | GND | GND |
 | Buzzer | + | GPIO 25, through the 220 ohm resistor |
 | Buzzer | - | GND |
+| Blue button | one side | GPIO 26 |
+| Blue button | other side | GND, through a 220 ohm resistor |
+| Red button | one side | GPIO 27 |
+| Red button | other side | GND, through a 220 ohm resistor |
 
 ## Upload the code
 
@@ -51,6 +58,17 @@ Unplug the USB before changing any wires. Pin positions vary between boards, so 
 4. Open `desk_buddy/desk_buddy.ino`, choose the **ESP32 Dev Module** board and your port, then upload.
 
 Sleep times, temperature limits and the time zone are near the top of `desk_buddy.ino`. The time zone is set to South Africa (UTC+2).
+
+## Buttons
+
+| | Blue: head pat | Red: timer |
+|---|---|---|
+| Tap | Makes it happy | Starts, pauses or continues the focus timer |
+| Hold for 1 second | Shows the time and temperature | Cancels the timer or a snooze |
+| While the alarm rings | Snoozes | Stops the alarm |
+| While it's asleep | Wakes it | Wakes it and starts or continues the timer |
+
+The alarm needs Wi-Fi after each restart, because that's where the clock gets the time. It rings even when sounds are muted.
 
 ## Control it
 

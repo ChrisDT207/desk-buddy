@@ -1,4 +1,5 @@
-// Desk Buddy - face, sleep, temperature, clock, phone control and sounds
+// Desk Buddy - face, sleep, temperature, clock, phone control, sounds,
+// two buttons, a focus timer and an alarm
 // Needs no extra libraries. Board: "ESP32 Dev Module"
 //
 // OLED VCC -> 3V3    OLED SCL -> GPIO 22
@@ -6,12 +7,14 @@
 // PIR VCC -> 5V      PIR OUT -> GPIO 19      PIR GND -> GND
 // DHT11 VCC -> 3V3   DHT11 DATA -> GPIO 18   DHT11 GND -> GND
 // Buzzer + -> 220 ohm resistor -> GPIO 25    Buzzer - -> GND  (passive buzzer)
+// Blue button -> GPIO 26 and GND             Red button -> GPIO 27 and GND
 
 #include <Wire.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
+#include <Ticker.h>
 #include <time.h>
 #include "font.h"
 #include "web_page.h"
@@ -22,6 +25,8 @@ const int SCL_PIN = 22;
 const int PIR_PIN = 19;
 const int DHT_PIN = 18;
 const int BUZZER_PIN = 25;
+const int PAT_PIN = 26;    // blue button
+const int TIMER_PIN = 27;  // red button
 
 // Falls asleep after this long without movement (in seconds)
 const unsigned long SLEEP_AFTER_SECONDS = 300;
@@ -35,6 +40,9 @@ const char *TIME_ZONE = "SAST-2";
 const int NIGHT_STARTS = 22;
 const int NIGHT_ENDS = 6;
 const unsigned long NIGHT_SLEEP_AFTER_SECONDS = 60;
+
+// An alarm nobody answers stops by itself after this long
+const unsigned long ALARM_GIVES_UP_MINUTES = 10;
 
 // Change these to give your buddy a different look
 const int EYE_SIZE = 26;
@@ -167,11 +175,16 @@ void drawChar(int x, int y, char c, int scale) {
 
 // ---------- Clock ----------
 
-bool getClock(int &hour, int &minute) {
+bool getDate(struct tm &t) {
   time_t now = time(nullptr);
   if (now < 1700000000) return false;  // not set from the internet yet
-  struct tm t;
   localtime_r(&now, &t);
+  return true;
+}
+
+bool getClock(int &hour, int &minute) {
+  struct tm t;
+  if (!getDate(t)) return false;
   hour = t.tm_hour;
   minute = t.tm_min;
   return true;
@@ -200,15 +213,29 @@ const Note HELLO_SOUND[] = { {1319, 70}, {0, 30}, {1760, 70}, {0, 30}, {2349, 13
 const Note HAPPY_SOUND[] = { {1047, 90}, {1319, 90}, {1568, 90}, {2093, 160}, {0, 40}, {1568, 90}, {2093, 240} };
 const Note GRUMPY_SOUND[] = { {220, 130}, {0, 40}, {196, 130}, {0, 40}, {165, 320} };
 const Note MESSAGE_SOUND[] = { {1760, 60}, {0, 50}, {2217, 90} };
+const Note PAT_SOUND[] = { {1568, 60}, {1976, 60}, {2349, 110} };
+const Note START_SOUND[] = { {1047, 80}, {1568, 130} };
+const Note PAUSE_SOUND[] = { {1568, 80}, {1047, 130} };
+const Note FOCUS_DONE_SOUND[] = { {1047, 110}, {1319, 110}, {1568, 110}, {2093, 200}, {0, 60}, {1760, 110}, {2093, 110}, {2637, 350} };
+const Note BREAK_DONE_SOUND[] = { {2093, 120}, {0, 60}, {1568, 120}, {0, 60}, {2093, 120}, {0, 60}, {2637, 220} };
+const Note ALARM_SOUND[] = { {2093, 110}, {0, 60}, {2093, 110}, {0, 60}, {2637, 220} };
 
 Preferences settings;  // remembered when the power is off
 bool muted = false;
 
 // Notes play in the background, so the eyes keep moving
-template <size_t COUNT> void play(const Note (&tune)[COUNT]) {
-  if (muted || isNight()) return;
+template <size_t COUNT> void playAlways(const Note (&tune)[COUNT]) {
   noTone(BUZZER_PIN);  // stop the previous tune
   for (const Note &note : tune) tone(BUZZER_PIN, note.pitch, note.length);
+}
+
+// For things you asked for, such as the timer: plays at night too
+template <size_t COUNT> void playUnlessMuted(const Note (&tune)[COUNT]) {
+  if (!muted) playAlways(tune);
+}
+
+template <size_t COUNT> void play(const Note (&tune)[COUNT]) {
+  if (!isNight()) playUnlessMuted(tune);
 }
 
 void setMuted(bool on) {
@@ -332,6 +359,7 @@ const unsigned long BLINK_MS = 220;
 bool asleep = false, lastMotion = false;
 unsigned long lastMotionTime = 0;
 unsigned long napUntil = 0;  // ignores movement until then
+unsigned long delightedUntil = 0;  // after a pat or a finished focus session
 unsigned long nextInfo = 15000, infoUntil = 0;
 float eyelids = 1.0;  // 0 = closed, 1 = open
 
@@ -376,6 +404,268 @@ void updateSleep(unsigned long now) {
   if (asleep) eyelids = max(0.0f, eyelids - 0.03f);
   else eyelids = min(1.0f, eyelids + 0.12f);
 }
+
+// ---------- Focus timer ----------
+
+const int TIMER_OFF = 0, FOCUS = 1, BREAK = 2;
+int timerPhase = TIMER_OFF;
+bool timerPaused = false;
+unsigned long countingSince = 0, timerLeft = 0;  // milliseconds left since countingSince
+int focusMinutes = 25, breakMinutes = 5;
+int sessionsDone = 0, sessionsDay = -1;
+
+unsigned long timeLeft() {
+  if (timerPhase == TIMER_OFF) return 0;
+  if (timerPaused) return timerLeft;
+  unsigned long passed = millis() - countingSince;
+  return passed >= timerLeft ? 0 : timerLeft - passed;
+}
+
+void startPhase(int phase) {
+  timerPhase = phase;
+  timerPaused = false;
+  countingSince = millis();
+  timerLeft = (phase == FOCUS ? focusMinutes : breakMinutes) * 60000UL;
+  infoUntil = 0;
+}
+
+// Starts the timer, or pauses and continues it
+void tapTimer() {
+  unsigned long now = millis();
+  bool napping = asleep && timerPhase != TIMER_OFF && !timerPaused;
+  napUntil = 0;
+  message = "";
+  wakeUp(now);
+  happyUntil = now;
+  if (napping) return;  // it was still counting, so only wake up
+  if (timerPhase == TIMER_OFF) {
+    startPhase(FOCUS);
+  } else if (timerPaused) {
+    countingSince = now;
+    timerPaused = false;
+  } else {
+    timerLeft = timeLeft();
+    timerPaused = true;
+  }
+  if (timerPaused) playUnlessMuted(PAUSE_SOUND);
+  else playUnlessMuted(START_SOUND);
+}
+
+void cancelTimer() {
+  if (timerPhase == TIMER_OFF) return;
+  timerPhase = TIMER_OFF;
+  timerPaused = false;
+  playUnlessMuted(PAUSE_SOUND);
+}
+
+int sessionsToday() {
+  struct tm t;
+  if (getDate(t) && t.tm_yday != sessionsDay) {
+    if (sessionsDay >= 0) sessionsDone = 0;
+    sessionsDay = t.tm_yday;
+  }
+  return sessionsDone;
+}
+
+void updateTimer(unsigned long now) {
+  if (timerPhase == TIMER_OFF || timerPaused) return;
+  if (!asleep) lastMotionTime = now;  // sitting still is fine while you focus
+  if (timeLeft() > 0) return;
+  napUntil = 0;
+  wakeUp(now);
+  if (timerPhase == FOCUS) {
+    sessionsDone = sessionsToday() + 1;
+    startPhase(BREAK);
+    delightedUntil = now + 6000;
+    playUnlessMuted(FOCUS_DONE_SOUND);
+    Serial.println("Focus done, break time");
+  } else {
+    timerPhase = TIMER_OFF;
+    showMessage("Break is over!");
+    playUnlessMuted(BREAK_DONE_SOUND);
+    Serial.println("Break done");
+  }
+}
+
+void drawCountdown(int seconds) {
+  int minutes = seconds / 60;
+  bool wide = minutes >= 100;
+  int scale = wide ? 3 : 4;
+  int step = 6 * scale;
+  int x = (W - (wide ? 6 : 5) * step + scale) / 2;
+  int y = wide ? 34 : 30;
+  if (wide) {
+    drawChar(x, y, '0' + minutes / 100, scale);
+    x += step;
+  }
+  drawChar(x, y, '0' + minutes / 10 % 10, scale);
+  drawChar(x + step, y, '0' + minutes % 10, scale);
+  drawChar(x + 2 * step, y, ':', scale);
+  drawChar(x + 3 * step, y, '0' + seconds % 60 / 10, scale);
+  drawChar(x + 4 * step, y, '0' + seconds % 10, scale);
+}
+
+// A small face above the countdown: determined when you focus, happy on a break
+void drawTimerFace(int cx, bool resting, bool eyesShut) {
+  for (int side = -1; side <= 1; side += 2) {
+    int ex = cx + side * 24;
+    if (eyesShut) {
+      fillRoundRect(ex - 10, 13, 20, 3, 1);
+      continue;
+    }
+    fillRoundRect(ex - 10, 3, 20, 19, 6);
+    if (resting) {
+      clearCircle(ex, 24, 13);
+    } else {
+      // Slanted eyelids
+      for (int i = 0; i < 20; i++) {
+        int cut = 3 + (side < 0 ? i : 19 - i) * 6 / 20;
+        for (int y = 0; y < cut; y++) setPixel(ex - 10 + i, 3 + y, false);
+      }
+    }
+  }
+  if (resting) {
+    for (int x = -7; x <= 7; x++) fillRoundRect(cx + x - 1, 20 - x * x / 12, 3, 3, 1);
+  } else {
+    fillRoundRect(cx - 6, 20, 13, 3, 1);
+  }
+}
+
+// ---------- Alarm ----------
+
+const int ALARM_WAITING = 0, ALARM_RINGING = 1, ALARM_SNOOZING = 2;
+int alarmState = ALARM_WAITING;
+bool alarmOn = false;
+int alarmTime = 6 * 60 + 30;  // minutes after midnight
+int alarmDays = 127;          // one bit for each day, starting with Sunday
+int snoozeMinutes = 5;
+int alarmChecked = -1;  // the last minute looked at, so it rings once
+unsigned long ringStart = 0, nextRing = 0, snoozeStart = 0;
+
+void startRinging(unsigned long now) {
+  alarmState = ALARM_RINGING;
+  ringStart = nextRing = now;
+  napUntil = 0;
+  wakeUp(now);
+  Serial.println("Alarm!");
+}
+
+void snoozeAlarm() {
+  if (alarmState != ALARM_RINGING) return;
+  alarmState = ALARM_SNOOZING;
+  snoozeStart = millis();
+  noTone(BUZZER_PIN);
+  showMessage("Snooze");
+}
+
+void stopAlarm() {
+  if (alarmState == ALARM_WAITING) return;
+  alarmState = ALARM_WAITING;
+  noTone(BUZZER_PIN);
+  Serial.println("Alarm stopped");
+}
+
+void updateAlarm(unsigned long now) {
+  struct tm t;
+  if (getDate(t)) {
+    int minute = t.tm_hour * 60 + t.tm_min;
+    if (minute != alarmChecked) {
+      alarmChecked = minute;
+      if (alarmOn && minute == alarmTime && (alarmDays >> t.tm_wday & 1)) startRinging(now);
+    }
+  }
+  if (alarmState == ALARM_SNOOZING && now - snoozeStart >= snoozeMinutes * 60000UL) startRinging(now);
+  if (alarmState != ALARM_RINGING) return;
+  lastMotionTime = now;
+  if (now - ringStart >= ALARM_GIVES_UP_MINUTES * 60000UL) {
+    stopAlarm();
+  } else if ((long)(now - nextRing) >= 0) {
+    nextRing = now + 1500;
+    playAlways(ALARM_SOUND);  // an alarm you set rings even when muted
+  }
+}
+
+// ---------- Buttons ----------
+
+struct Button {
+  uint8_t pin;
+  uint8_t changed;
+  bool down, held;
+  uint16_t heldFor;
+  volatile bool tapped, longPressed;
+
+  // Runs every 5 milliseconds, so quick taps aren't missed
+  void check() {
+    bool pressed = digitalRead(pin) == LOW;
+    if (pressed != down) {
+      if (++changed < 4) return;  // ignore the contacts bouncing
+      down = pressed;
+      if (down) {
+        held = false;
+        heldFor = 0;
+      } else if (!held) {
+        tapped = true;
+      }
+    } else if (down && !held && (heldFor += 5) >= 1000) {
+      held = true;
+      longPressed = true;
+    }
+    changed = 0;
+  }
+};
+
+Button patButton = { PAT_PIN };
+Button timerButton = { TIMER_PIN };
+Ticker buttonTicker;
+
+void checkButtons() {
+  patButton.check();
+  timerButton.check();
+}
+
+void updateButtons(unsigned long now) {
+  bool patTap = patButton.tapped, patHold = patButton.longPressed;
+  bool timerTap = timerButton.tapped, timerHold = timerButton.longPressed;
+  if (patTap) patButton.tapped = false;
+  if (patHold) patButton.longPressed = false;
+  if (timerTap) timerButton.tapped = false;
+  if (timerHold) timerButton.longPressed = false;
+  if (patTap) Serial.println("Blue tap");
+  if (patHold) Serial.println("Blue hold");
+  if (timerTap) Serial.println("Red tap");
+  if (timerHold) Serial.println("Red hold");
+
+  if (alarmState == ALARM_RINGING) {
+    if (timerTap || timerHold) stopAlarm();
+    else if (patTap || patHold) snoozeAlarm();
+    return;
+  }
+  if (patTap || patHold) {
+    bool wasAsleep = asleep;
+    napUntil = 0;
+    message = "";
+    wakeUp(now);
+    lastMotionTime = now;
+    if (patHold) {
+      infoUntil = now + 8000;
+      nextInfo = now + 30000;
+    } else if (wasAsleep) {
+      play(HELLO_SOUND);
+    } else {
+      infoUntil = 0;
+      delightedUntil = now + 2500;
+      targetX = targetY = 0;
+      play(PAT_SOUND);
+    }
+  }
+  if (timerTap) tapTimer();
+  if (timerHold) {
+    cancelTimer();
+    stopAlarm();  // also ends a snooze
+  }
+}
+
+// ---------- Drawing the face ----------
 
 void drawHeart(int cx, int cy, int height) {
   float rx = EYE_SIZE / 2.3, ry = height / 2.3;
@@ -435,7 +725,7 @@ void updateEyes() {
     happyUntil = now + 1800;
     nextHappy = now + random(9000, 18000);
   }
-  bool happy = !asleep && (mood == HAPPY || (mood == AUTOMATIC && now < happyUntil));
+  bool happy = !asleep && (now < delightedUntil || mood == HAPPY || (mood == AUTOMATIC && now < happyUntil));
   bool sleepy = !asleep && !happy && (mood == SLEEPY || (mood == AUTOMATIC && isNight()));
 
   if (!asleep && !blinking && now >= nextBlink) {
@@ -458,13 +748,21 @@ void updateEyes() {
   bool cold = haveReading && !asleep && temperature <= COLD_AT;
 
   memset(frame, 0, sizeof(frame));
+  if (alarmState == ALARM_RINGING) {
+    int hour, minute;
+    if (getClock(hour, minute)) drawClock(hour, minute);
+    if (now / 500 % 2)
+      for (uint8_t &pixels : frame) pixels = ~pixels;  // flash
+    showFrame();
+    return;
+  }
   if (!asleep && drawMessage(now)) {
     showFrame();
     return;
   }
 
   // Every 30 seconds, show the time and then the temperature, 4 seconds each
-  if (now >= nextInfo) {
+  if (now >= nextInfo && timerPhase == TIMER_OFF) {
     infoUntil = now + 8000;
     nextInfo = now + 30000;
   }
@@ -483,6 +781,14 @@ void updateEyes() {
     }
   }
 
+  if (timerPhase != TIMER_OFF && !asleep && now >= delightedUntil) {
+    drawTimerFace(W / 2 + (int)(lookX / 2), timerPhase == BREAK, timerPaused || open < 0.4);
+    // The time flashes while the timer is paused
+    if (!timerPaused || now / 600 % 2) drawCountdown((timeLeft() + 999) / 1000);
+    showFrame();
+    return;
+  }
+
   int height = max(4, (int)(EYE_SIZE * open * eyelids));
   int cx = W / 2 + (int)lookX;
   int cy = EYE_HEIGHT_ON_SCREEN + (int)lookY;
@@ -496,7 +802,7 @@ void updateEyes() {
   } else {
     drawEye(cx - offset, cy, height, happy);
     drawEye(cx + offset, cy, height, happy);
-    bool grumpy = mood == GRUMPY && !asleep;
+    bool grumpy = mood == GRUMPY && !asleep && !happy;
     if (sleepy || grumpy) {
       lowerEyelid(cx - offset, cy, height, true, grumpy);
       lowerEyelid(cx + offset, cy, height, false, grumpy);
@@ -505,8 +811,8 @@ void updateEyes() {
 
   int mouthY = cy + MOUTH_BELOW_EYES;
   if (asleep) fillRoundRect(cx - 3, mouthY - 3, 7, 7, 3);  // little snoring mouth
-  else if (mood == GRUMPY) drawCurve(cx, mouthY, 12, -7);
   else if (happy) drawGrin(cx, mouthY);
+  else if (mood == GRUMPY) drawCurve(cx, mouthY, 12, -7);
   else if (sleepy) drawCurve(cx, mouthY, 8, 3);
   else drawCurve(cx, mouthY, 14, 8);
 
@@ -531,9 +837,13 @@ void handleStatus() {
   if (getClock(hour, minute)) snprintf(clock, sizeof(clock), "%02d:%02d", hour, minute);
   if (haveReading) snprintf(weather, sizeof(weather), "\"temp\":%.1f,\"humidity\":%d", temperature, humidity);
   else snprintf(weather, sizeof(weather), "\"temp\":null,\"humidity\":null");
-  char reply[160];
-  snprintf(reply, sizeof(reply), "{\"time\":\"%s\",\"asleep\":%s,\"mood\":%d,\"muted\":%s,%s}",
-           clock, asleep ? "true" : "false", mood, muted ? "true" : "false", weather);
+  char reply[420];
+  snprintf(reply, sizeof(reply), "{\"time\":\"%s\",\"asleep\":%s,\"mood\":%d,\"muted\":%s,%s,"
+           "\"timer\":{\"phase\":%d,\"paused\":%s,\"left\":%lu,\"focus\":%d,\"rest\":%d,\"done\":%d},"
+           "\"alarm\":{\"state\":%d,\"on\":%s,\"time\":\"%02d:%02d\",\"days\":%d,\"snooze\":%d}}",
+           clock, asleep ? "true" : "false", mood, muted ? "true" : "false", weather,
+           timerPhase, timerPaused ? "true" : "false", (timeLeft() + 999) / 1000, focusMinutes, breakMinutes, sessionsToday(),
+           alarmState, alarmOn ? "true" : "false", alarmTime / 60, alarmTime % 60, alarmDays, snoozeMinutes);
   server.send(200, "application/json", reply);
 }
 
@@ -583,6 +893,70 @@ void handleMute() {
   server.send(200, "text/plain", "OK");
 }
 
+// Reads a whole number from the phone page, and checks that it's allowed
+bool getNumber(const char *name, int lowest, int highest, int &number) {
+  String value = server.arg(name);
+  if (value.length() == 0 || value.length() > 4) return false;
+  for (char c : value)
+    if (c < '0' || c > '9') return false;
+  number = value.toInt();
+  return number >= lowest && number <= highest;
+}
+
+void handleTimer() {
+  String action = server.arg("do");
+  if (action == "tap") tapTimer();
+  else if (action == "cancel") cancelTimer();
+  else {
+    server.send(400, "text/plain", "Use do=tap or do=cancel");
+    return;
+  }
+  server.send(200, "text/plain", "OK");
+}
+
+void handleTimerSettings() {
+  int focus, rest;
+  if (!getNumber("focus", 1, 180, focus) || !getNumber("rest", 1, 60, rest)) {
+    server.send(400, "text/plain", "Focus must be 1-180 minutes and the break 1-60");
+    return;
+  }
+  focusMinutes = focus;
+  breakMinutes = rest;
+  settings.putInt("focus", focus);
+  settings.putInt("rest", rest);
+  server.send(200, "text/plain", "OK");
+}
+
+void handleAlarm() {
+  int on, minutes, days, snooze;
+  if (!getNumber("on", 0, 1, on) || !getNumber("minutes", 0, 1439, minutes) ||
+      !getNumber("days", 0, 127, days) || !getNumber("snooze", 1, 60, snooze)) {
+    server.send(400, "text/plain", "Check the alarm settings");
+    return;
+  }
+  stopAlarm();
+  alarmOn = on;
+  alarmTime = minutes;
+  alarmDays = days;
+  snoozeMinutes = snooze;
+  settings.putBool("alarmOn", alarmOn);
+  settings.putInt("alarmTime", alarmTime);
+  settings.putInt("alarmDays", alarmDays);
+  settings.putInt("snooze", snoozeMinutes);
+  server.send(200, "text/plain", "OK");
+}
+
+void handleRing() {
+  String action = server.arg("do");
+  if (action == "snooze") snoozeAlarm();
+  else if (action == "stop") stopAlarm();
+  else {
+    server.send(400, "text/plain", "Use do=snooze or do=stop");
+    return;
+  }
+  server.send(200, "text/plain", "OK");
+}
+
 void startWifi() {
   if (String(WIFI_NAME) == "YOUR_WIFI_NAME") {
     Serial.println("Wi-Fi is off: fill in wifi_settings.h to turn it on.");
@@ -598,6 +972,10 @@ void startWifi() {
   server.on("/mood", HTTP_POST, handleMood);
   server.on("/message", HTTP_POST, handleMessage);
   server.on("/mute", HTTP_POST, handleMute);
+  server.on("/timer", HTTP_POST, handleTimer);
+  server.on("/timer-settings", HTTP_POST, handleTimerSettings);
+  server.on("/alarm", HTTP_POST, handleAlarm);
+  server.on("/ring", HTTP_POST, handleRing);
 }
 
 // Runs in the background, so the eyes keep moving without Wi-Fi
@@ -636,6 +1014,15 @@ void setup() {
   randomSeed(esp_random());
   settings.begin("deskbuddy");
   muted = settings.getBool("muted", false);
+  focusMinutes = settings.getInt("focus", focusMinutes);
+  breakMinutes = settings.getInt("rest", breakMinutes);
+  alarmOn = settings.getBool("alarmOn", alarmOn);
+  alarmTime = settings.getInt("alarmTime", alarmTime);
+  alarmDays = settings.getInt("alarmDays", alarmDays);
+  snoozeMinutes = settings.getInt("snooze", snoozeMinutes);
+  pinMode(PAT_PIN, INPUT_PULLUP);
+  pinMode(TIMER_PIN, INPUT_PULLUP);
+  buttonTicker.attach_ms(5, checkButtons);
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(400000);
   delay(200);
@@ -653,6 +1040,9 @@ void loop() {
   }
   updateWifi(millis());
   updateTemperature(millis());
+  updateButtons(millis());
+  updateTimer(millis());
+  updateAlarm(millis());
   updateEyes();
   delay(10);
 }
